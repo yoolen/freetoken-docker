@@ -15,6 +15,8 @@
 #     - the prebuilt freetoken kernel-cache wheel
 #   No CUDA toolkit and no nvidia/cuda base image: FreeToken compiles its kernels at
 #   runtime via NVRTC from pip, and FlashInfer ships prebuilt cubin + jit-cache wheels.
+#   (Caveat: the MoE offload kernels are Triton-based and Triton compiles a host C helper
+#    at runtime, so a C compiler (build-essential, see apt-get below) is still required.)
 #   The NVIDIA driver is supplied by the host at runtime (nvidia container runtime).
 #
 # USAGE
@@ -42,8 +44,12 @@ ENV FT_VERSION=${FT_VERSION} \
     FT_HOME=/opt/freetoken
 
 # libgomp1: OpenMP runtime torch needs. curl: the healthcheck. ca-certificates: HTTPS.
+# build-essential: host C compiler (gcc). FreeToken's MoE expert-offload kernels are
+#   Triton-based, and Triton compiles a C helper (CudaUtils) at runtime. slim ships no
+#   compiler, so MoE models died at startup ("Failed to find C compiler"); dense models
+#   never hit this path. Do not remove: Triton needs it on first kernel launch.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 curl ca-certificates \
+    && apt-get install -y --no-install-recommends libgomp1 curl ca-certificates build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 # uv — the fast resolver upstream's install.sh uses to lay down the venv.
