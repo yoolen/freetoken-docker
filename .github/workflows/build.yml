@@ -1,0 +1,129 @@
+name: build-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ft_version:
+        description: 'FreeToken version to build (e.g. 0.2.5). Leave blank to build the latest release.'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    - cron: '31 5 * * *'   # daily 05:31 UTC — rebuild when FlashML ships a new release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-image
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve version + decide whether to build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      is_latest: ${{ steps.meta.outputs.is_latest }}
+    steps:
+      - name: Resolve target FreeToken version
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.ft_version }}
+          REF: ${{ github.ref }}
+          DOCKERHUB_IMAGE: yoolen/freetoken
+        run: |
+          set -euo pipefail
+          latest_version() {
+            curl -fsSL https://api.github.com/repos/FlashML-org/FreeToken/releases/latest \
+              | sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p'
+          }
+
+          # 1) Resolve the version to build.
+          case "$EVENT" in
+            workflow_dispatch)
+              if [ -n "$INPUT_VERSION" ]; then V="$INPUT_VERSION"; else V="$(latest_version)"; fi
+              ;;
+            push)
+              V="${REF#refs/tags/v}"
+              ;;
+            schedule)
+              V="$(latest_version)"
+              ;;
+            *)
+              echo "Unexpected event: $EVENT" >&2; exit 1
+              ;;
+          esac
+          V="${V#v}"   # tolerate a leading 'v'
+          echo "Resolved FreeToken version: $V"
+
+          # 2) Is this the newest upstream release? (controls the 'latest' tag)
+          LATEST="$(latest_version)"
+          if [ "$V" = "$LATEST" ]; then IS_LATEST=true; else IS_LATEST=false; fi
+          echo "is_latest=$IS_LATEST (upstream latest=$LATEST)"
+
+          # 3) On schedule, skip versions already published to Docker Hub.
+          BUILD=true
+          if [ "$EVENT" = "schedule" ]; then
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/${DOCKERHUB_IMAGE}/tags/v${V}/" || echo 000)"
+            echo "Docker Hub tag v${V} -> HTTP $CODE"
+            if [ "$CODE" = "200" ]; then
+              echo "v${V} already published — skipping build."
+              BUILD=false
+            fi
+          fi
+
+          {
+            echo "version=$V"
+            echo "build=$BUILD"
+            echo "is_latest=$IS_LATEST"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & push to Docker Hub
+    runs-on: ubuntu-latest
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    steps:
+      - name: Report runner disk
+        run: df -h / /home/runner 2>/dev/null || df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        env:
+          V: ${{ needs.resolve.outputs.version }}
+          IS_LATEST: ${{ needs.resolve.outputs.is_latest }}
+          IMAGE: yoolen/freetoken
+        run: |
+          {
+            echo "list<<FT_TAGS"
+            echo "${IMAGE}:v${V}"
+            if [ "$IS_LATEST" = "true" ]; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "FT_TAGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            FT_VERSION=${{ needs.resolve.outputs.version }}
+          tags: ${{ steps.tags.outputs.list }}
