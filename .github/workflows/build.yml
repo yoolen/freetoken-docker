@@ -39,8 +39,16 @@ jobs:
         run: |
           set -euo pipefail
           latest_version() {
-            curl -fsSL https://api.github.com/repos/FlashML-org/FreeToken/releases/latest \
-              | sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p'
+            # Up to 3 attempts. GitHub's unauthenticated API returns 403 under rate
+            # limits (shared CI runner IPs); a hiccup here must not kill the build.
+            local out attempt
+            for attempt in 1 2 3; do
+              out="$(curl -fsSL https://api.github.com/repos/FlashML-org/FreeToken/releases/latest 2>/dev/null \
+                | sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p' || true)"
+              if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+              sleep $((attempt * 5))
+            done
+            return 1
           }
 
           # 1) Resolve the version to build.
@@ -61,9 +69,16 @@ jobs:
           V="${V#v}"   # tolerate a leading 'v'
           echo "Resolved FreeToken version: $V"
 
-          # 2) Is this the newest upstream release? (controls the 'latest' tag)
-          LATEST="$(latest_version)"
-          if [ "$V" = "$LATEST" ]; then IS_LATEST=true; else IS_LATEST=false; fi
+          # 2) Is this the newest upstream release? (controls the bonus 'latest' tag).
+          #    Non-essential: if GitHub's API is rate-limited/unreachable, default to
+          #    NOT-latest and continue rather than failing an otherwise-good build.
+          if LATEST="$(latest_version)"; then
+            if [ "$V" = "$LATEST" ]; then IS_LATEST=true; else IS_LATEST=false; fi
+          else
+            LATEST="unknown"
+            IS_LATEST=false
+            echo "::warning::Could not resolve upstream latest (GitHub API error); assuming not-latest."
+          fi
           echo "is_latest=$IS_LATEST (upstream latest=$LATEST)"
 
           # 3) On schedule, skip versions already published to Docker Hub.
