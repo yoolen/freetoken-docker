@@ -68,5 +68,9 @@ version (`vX.Y.Z`) and `latest`. You can also trigger a build manually
 
 ## License
 
-FreeToken is Apache-2.0. This Dockerfile / workflow packaging is provided as-is, without
-warranty — see the upstream project for the software's license and terms.
+This repository's own content (Dockerfile, entrypoint script, tools, docs) is
+licensed under the MITNC-1.1 license — see [LICENSE](LICENSE).
+
+FreeToken itself is not relicensed by this. It is pulled from the official
+release wheels and bundled in the built Docker image, and remains under its
+own upstream license (Apache-2.0).
